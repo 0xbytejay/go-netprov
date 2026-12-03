@@ -1,0 +1,29 @@
+GoNetProv
+Copyright 2026 GoNetProv contributors
+
+This project implements the Espressif Unified Provisioning wire protocol.
+The original protobuf schemas in protocol/proto are copied from ESP-IDF and
+idf-extra-components (network_provisioning) by Espressif Systems (Shanghai)
+Co., Ltd., under the Apache License, Version 2.0. Generated Go bindings in
+internal/pb derive from those schemas. Security protocol behavior is adapted
+from ESP-IDF protocomm security and SRP implementations. Exact source revisions
+and schema hashes are recorded in protocol/sources.json and security/README.md.
+
+internal/bluetooth contains a locally modified Linux subset of TinyGo Bluetooth
+v0.17.0, Copyright (c) 2019 The TinyGo Authors and other contributors, under
+its BSD 3-Clause license. Its original LICENSE is retained in that directory.
+The Nordic UUID definitions retain their separate license in
+internal/bluetooth/LICENSE-NORDIC-UUIDS. Source revisions, the included files,
+and local changes are documented in internal/bluetooth/UPSTREAM.md and its patch.
+
+The GoNetProv logo adapts the go-lc3 artwork by go-lc3 contributors, incorporating
+the Go Gopher character created by Renee French. Changes include Wi-Fi signal
+arcs, a Bluetooth badge, and a geometric go-netprov wordmark. The adaptation is
+copyright 2026 GoNetProv contributors and licensed under Creative Commons
+Attribution 4.0 International (CC BY 4.0).
+Character source: https://go.dev/blog/gopher
+Artwork source: https://github.com/0xbytejay/go-lc3/blob/main/logo.svg
+Artwork license: https://creativecommons.org/licenses/by/4.0/
+
+The project is independent of Espressif, TinyGo, and the BlueZ and
+NetworkManager projects. Those names identify protocol and API compatibility.

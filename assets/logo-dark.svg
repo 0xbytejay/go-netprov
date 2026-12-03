@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Go Gopher by Renee French. Adapted from go-lc3. SPDX-License-Identifier: CC-BY-4.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="192" viewBox="0 0 960 192" fill="none" role="img" aria-labelledby="logo-title logo-description">
+  <title id="logo-title">go-netprov</title>
+  <desc id="logo-description">The Go Gopher with Wi-Fi signal arcs and a Bluetooth badge. Go Gopher by Renee French, adapted under CC BY 4.0.</desc>
+  <metadata>
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <cc:Work rdf:about="">
+        <dc:title>GoNetProv Gopher logo</dc:title>
+        <dc:creator>Renee French (Go Gopher); go-lc3 contributors and GoNetProv contributors (adaptations)</dc:creator>
+        <dc:source rdf:resource="https://go.dev/blog/gopher"/>
+        <dc:source rdf:resource="https://github.com/0xbytejay/go-lc3/blob/main/logo.svg"/>
+        <dc:description>Adapted from the go-lc3 logo with Wi-Fi signal arcs, a Bluetooth badge, and a new geometric go-netprov wordmark.</dc:description>
+        <cc:license rdf:resource="https://creativecommons.org/licenses/by/4.0/"/>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <g transform="translate(36 32) scale(.8)"><rect width="160" height="160" rx="40" fill="#E8F9FB"/>
+  <g fill="#65D2DE" stroke="#102F40" stroke-width="2.5">
+    <circle cx="36" cy="60" r="11"/>
+    <circle cx="124" cy="60" r="11"/>
+  </g>
+  <g fill="#102F40"><circle cx="36" cy="60" r="4.5"/><circle cx="124" cy="60" r="4.5"/></g>
+  <path d="M38 149C35 132 35 107 35 88C35 55 49 34 80 34S125 55 125 88C125 107 125 132 122 149Q80 157 38 149Z" fill="#65D2DE" stroke="#102F40" stroke-width="2.5" stroke-linejoin="round"/>
+  <g fill="none" stroke="#00B8D9" stroke-width="4" stroke-linecap="round">
+    <path d="M51 19Q80 -2 109 19"/>
+    <path d="M62 24Q80 11 98 24"/>
+  </g>
+  <circle cx="80" cy="29" r="3" fill="#00B8D9"/>
+  <g fill="#FFF" stroke="#102F40" stroke-width="2.5">
+    <ellipse cx="59" cy="76" rx="20" ry="22"/>
+    <ellipse cx="101" cy="76" rx="20" ry="22"/>
+  </g>
+  <g fill="#102F40"><circle cx="55" cy="79" r="7.5"/><circle cx="97" cy="79" r="7.5"/></g>
+  <g fill="#FFF"><circle cx="57.5" cy="76.5" r="2.2"/><circle cx="99.5" cy="76.5" r="2.2"/></g>
+  <g fill="#FFF" stroke="#102F40" stroke-width="2">
+    <rect x="70" y="106" width="10" height="20" rx="4"/>
+    <rect x="80" y="106" width="10" height="20" rx="4"/>
+  </g>
+  <path d="M64 104C64 98 71 95 80 95S96 98 96 104C96 112 89 113 80 108C71 113 64 112 64 104Z" fill="#F2D3AA" stroke="#102F40" stroke-width="2.5"/>
+  <ellipse cx="80" cy="98" rx="9" ry="5.5" fill="#102F40"/>
+  <rect x="55" y="128" width="50" height="27" rx="9" fill="#102F40"/>
+  <path d="M79 132L88 137L72 147M79 132V151L88 146L72 136" fill="none" stroke="#38DFC3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#F2D3AA" stroke="#102F40" stroke-width="2">
+    <rect x="47" y="136" width="12" height="12" rx="5"/>
+    <rect x="101" y="136" width="12" height="12" rx="5"/>
+  </g></g>
+  <g transform="translate(210 43) scale(1.06)" fill="none" stroke="#E9FBFC" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 48c0-15-8-25-22-25S2 33 2 48s10 25 24 25 22-10 22-25Zm0-24v56c0 13-8 20-22 20H12"/>
+    <path d="M126 48c0-16-10-25-26-25S74 32 74 48s10 25 26 25 26-9 26-25Z"/>
+    <path d="M148 49h16" stroke="#00B8D9"/>
+    <path d="M190 73V24m0 22c0-14 9-23 22-23s22 9 22 23v27"/>
+    <path d="M263 48h49c0-16-10-25-25-25s-25 10-25 25 10 25 26 25c10 0 18-3 23-9"/>
+    <path d="M350 5v52c0 11 6 16 17 16h7m-36-48h36"/>
+    <path d="M400 100V24m0 24c0-15 9-25 24-25s24 10 24 25-10 25-24 25-24-10-24-25Z"/>
+    <path d="M476 73V24m0 22c0-14 9-23 22-23h6"/>
+    <path d="M588 48c0-16-10-25-26-25s-26 9-26 25 10 25 26 25 26-9 26-25Z"/>
+    <path d="M616 24l25 49 25-49"/>
+  </g>
+</svg>

@@ -1,0 +1,706 @@
+--- a/adapter_linux.go
++++ b/adapter_linux.go
+@@ -47,7 +47,7 @@
+ // Enable configures the BLE stack. It must be called before any
+ // Bluetooth-related calls (unless otherwise indicated).
+ func (a *Adapter) Enable() (err error) {
+-	bus, err := dbus.SystemBus()
++	bus, err := dbus.ConnectSystemBus()
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -56,6 +56,7 @@
+ 	a.adapter = a.bus.Object("org.bluez", dbus.ObjectPath("/org/bluez/"+a.id))
+ 	addr, err := a.adapter.GetProperty("org.bluez.Adapter1.Address")
+ 	if err != nil {
++		_ = bus.Close()
+ 		if err, ok := err.(dbus.Error); ok && err.Name == "org.freedesktop.DBus.Error.UnknownObject" {
+ 			return fmt.Errorf("bluetooth: adapter %s does not exist", a.adapter.Path())
+ 		}
+@@ -69,11 +70,15 @@
+ // Reset clears BlueZ state so a subsequent Enable() rebuilds it.
+ // Mostly a no-op on Linux; provided for interface symmetry.
+ func (a *Adapter) Reset() error {
++	if a.bus != nil {
++		_ = a.bus.Close()
++	}
+ 	a.bus = nil
+ 	a.bluez = nil
+ 	a.adapter = nil
+ 	a.address = ""
+ 	a.scanCancelChan = nil
++	a.defaultAdvertisement = nil
+ 	return nil
+ }
+ 
+--- a/gap_linux.go
++++ b/gap_linux.go
+@@ -109,7 +109,7 @@
+ 	a.path = dbus.ObjectPath(fmt.Sprintf("/org/tinygo/bluetooth/advertisement%d", id))
+ 	propsSpec := map[string]map[string]*prop.Prop{
+ 		"org.bluez.LEAdvertisement1": {
+-			"Type":             {Value: "broadcast"},
++			"Type":             {Value: linuxAdvertisementType(options.AdvertisementType)},
+ 			"ServiceUUIDs":     {Value: serviceUUIDs},
+ 			"ManufacturerData": {Value: manufacturerData},
+ 			"LocalName":        {Value: options.LocalName},
+--- a/gatts_linux.go
++++ b/gatts_linux.go
+@@ -17,8 +17,10 @@
+ // Characteristic is a single characteristic in a service. It has an UUID and a
+ // value.
+ type Characteristic struct {
+-	char        *bluezChar
+-	permissions CharacteristicPermissions
++	char         *bluezChar
++	permissions  CharacteristicPermissions
++	readRequest  func(GATTRequest) ([]byte, error)
++	writeRequest func(GATTRequest, []byte) error
+ }
+ 
+ // A small ObjectManager for a single service.
+@@ -48,19 +50,40 @@
+ // DBus. Here is the documentation:
+ // https://git.kernel.org/pub/scm/bluetooth/bluez.git/tree/doc/org.bluez.GattCharacteristic.rst
+ type bluezChar struct {
+-	props      *prop.Properties
+-	writeEvent func(client Connection, offset int, value []byte)
+-}
+-
+-func (c *bluezChar) ReadValue(options map[string]dbus.Variant) ([]byte, *dbus.Error) {
+-	// TODO: should we use the offset value? The BlueZ documentation doesn't
+-	// clearly specify this. The go-bluetooth library doesn't, but I believe it
+-	// should be respected.
++	props        *prop.Properties
++	writeEvent   func(client Connection, offset int, value []byte)
++	readRequest  func(GATTRequest) ([]byte, error)
++	writeRequest func(GATTRequest, []byte) error
++	bluezOwner   string
++}
++
++func (c *bluezChar) ReadValue(options map[string]dbus.Variant, sender dbus.Sender) ([]byte, *dbus.Error) {
++	if c.readRequest != nil {
++		if string(sender) != c.bluezOwner {
++			return nil, dbus.NewError("org.bluez.Error.NotAuthorized", []any{"caller is not BlueZ"})
++		}
++		req, err := parseGATTRequest(options)
++		if err != nil {
++			return nil, gattDBusError(err)
++		}
++		value, err := c.readRequest(req)
++		return value, gattDBusError(err)
++	}
+ 	value := c.props.GetMust("org.bluez.GattCharacteristic1", "Value").([]byte)
+-	return value, nil
+-}
+-
+-func (c *bluezChar) WriteValue(value []byte, options map[string]dbus.Variant) *dbus.Error {
++	return readGATTValue(value, options)
++}
++
++func (c *bluezChar) WriteValue(value []byte, options map[string]dbus.Variant, sender dbus.Sender) *dbus.Error {
++	if c.writeRequest != nil {
++		if string(sender) != c.bluezOwner {
++			return dbus.NewError("org.bluez.Error.NotAuthorized", []any{"caller is not BlueZ"})
++		}
++		req, err := parseGATTRequest(options)
++		if err != nil {
++			return gattDBusError(err)
++		}
++		return gattDBusError(c.writeRequest(req, value))
++	}
+ 	if c.writeEvent != nil {
+ 		// BlueZ doesn't seem to tell who did the write, so pass 0 always as the
+ 		// connection ID.
+@@ -74,6 +97,10 @@
+ // AddService creates a new service with the characteristics listed in the
+ // Service struct.
+ func (a *Adapter) AddService(s *Service) error {
++	var bluezOwner string
++	if err := a.bus.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, "org.bluez").Store(&bluezOwner); err != nil {
++		return err
++	}
+ 	// Create a unique DBus path for this service.
+ 	id := atomic.AddUint64(&serviceID, 1)
+ 	s.id = id
+@@ -119,6 +146,11 @@
+ 				"Value":   {Value: char.Value, Writable: true, Emit: prop.EmitTrue},
+ 			},
+ 		}
++		// Dynamic values belong to a peer/session, never to a shared D-Bus
++		// property. Exposing them in Value would bypass ReadValue isolation.
++		if char.Handle != nil && char.Handle.readRequest != nil {
++			delete(propsSpec["org.bluez.GattCharacteristic1"], "Value")
++		}
+ 		objects[charPath] = propsSpec
+ 		props, err := prop.Export(a.bus, charPath, propsSpec)
+ 		if err != nil {
+@@ -129,6 +161,11 @@
+ 		obj := &bluezChar{
+ 			props:      props,
+ 			writeEvent: char.WriteEvent,
++			bluezOwner: bluezOwner,
++		}
++		if char.Handle != nil {
++			obj.readRequest = char.Handle.readRequest
++			obj.writeRequest = char.Handle.writeRequest
+ 		}
+ 		err = a.bus.Export(obj, charPath, "org.bluez.GattCharacteristic1")
+ 		if err != nil {
+@@ -140,6 +177,23 @@
+ 			char.Handle.permissions = char.Flags
+ 			char.Handle.char = obj
+ 		}
++		for j, descriptor := range char.Descriptors {
++			descPath := charPath + dbus.ObjectPath("/desc"+strconv.Itoa(j))
++			descSpec := map[string]map[string]*prop.Prop{
++				"org.bluez.GattDescriptor1": {
++					"UUID":           {Value: descriptor.UUID.String()},
++					"Characteristic": {Value: charPath},
++					"Flags":          {Value: []string{"read"}},
++				},
++			}
++			objects[descPath] = descSpec
++			if _, err := prop.Export(a.bus, descPath, descSpec); err != nil {
++				return err
++			}
++			if err := a.bus.Export(&bluezDescriptor{value: append([]byte(nil), descriptor.Value...)}, descPath, "org.bluez.GattDescriptor1"); err != nil {
++				return err
++			}
++		}
+ 	}
+ 
+ 	// Export all objects that are part of our service.
+--- a/gatts_request_linux.go
++++ b/gatts_request_linux.go
+@@ -0,0 +1,232 @@
++//go:build !baremetal
++
++// GoNetProv local extension. See UPSTREAM.md for the upstream baseline.
++package bluetooth
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"strings"
++
++	"github.com/godbus/dbus/v5"
++)
++
++// GATTRequest carries peer identity and ATT options from BlueZ.
++// See https://github.com/bluez/bluez/blob/master/doc/org.bluez.GattCharacteristic.rst.
++type GATTRequest struct {
++	Device           string
++	Offset           uint16
++	MTU              uint16
++	Link             string
++	WriteType        string
++	PrepareAuthorize bool
++}
++
++// GATTError names one of the documented org.bluez.Error.* ATT error mappings.
++// Message must not contain request contents or secrets.
++type GATTError struct{ Name, Message string }
++
++func (e *GATTError) Error() string { return e.Name + ": " + e.Message }
++
++// SetRequestHandlers installs peer-aware callbacks. Call before AddService.
++// Dynamic responses are deliberately omitted from the shared Value property.
++func (c *Characteristic) SetRequestHandlers(read func(GATTRequest) ([]byte, error), write func(GATTRequest, []byte) error) {
++	c.readRequest, c.writeRequest = read, write
++}
++
++func parseGATTRequest(options map[string]dbus.Variant) (GATTRequest, error) {
++	r := GATTRequest{MTU: 23}
++	path, ok := options["device"].Value().(dbus.ObjectPath)
++	if !ok || !path.IsValid() || !strings.HasPrefix(string(path), "/org/bluez/") {
++		return r, &GATTError{"NotAuthorized", "missing peer identity"}
++	}
++	r.Device = string(path)
++	for key, target := range map[string]*uint16{"offset": &r.Offset, "mtu": &r.MTU} {
++		if value, exists := options[key]; exists {
++			n, ok := value.Value().(uint16)
++			if !ok {
++				return r, &GATTError{"Failed", "invalid " + key}
++			}
++			*target = n
++		}
++	}
++	if r.MTU < 23 || r.MTU > 517 {
++		return r, &GATTError{"Failed", "invalid ATT MTU"}
++	}
++	if v, exists := options["link"]; exists {
++		var ok bool
++		r.Link, ok = v.Value().(string)
++		if !ok || (r.Link != "LE" && r.Link != "BR/EDR") {
++			return r, &GATTError{"Failed", "invalid link"}
++		}
++	}
++	if v, exists := options["type"]; exists {
++		var ok bool
++		r.WriteType, ok = v.Value().(string)
++		if !ok {
++			return r, &GATTError{"Failed", "invalid write type"}
++		}
++	}
++	if v, exists := options["prepare-authorize"]; exists {
++		var ok bool
++		r.PrepareAuthorize, ok = v.Value().(bool)
++		if !ok {
++			return r, &GATTError{"Failed", "invalid prepare authorization"}
++		}
++	}
++	return r, nil
++}
++
++func gattDBusError(err error) *dbus.Error {
++	if err == nil {
++		return nil
++	}
++	var e *GATTError
++	if errors.As(err, &e) {
++		switch e.Name {
++		case "Failed", "InProgress", "NotPermitted", "NotAuthorized", "InvalidOffset", "NotSupported", "InvalidValueLength", "ImproperlyConfigured", "NotConnected":
++			return dbus.NewError("org.bluez.Error."+e.Name, []any{e.Message})
++		}
++	}
++	return dbus.NewError("org.bluez.Error.Failed", []any{"GATT operation failed"})
++}
++
++func readGATTValue(value []byte, options map[string]dbus.Variant) ([]byte, *dbus.Error) {
++	var offset uint16
++	if v, exists := options["offset"]; exists {
++		var ok bool
++		offset, ok = v.Value().(uint16)
++		if !ok {
++			return nil, gattDBusError(&GATTError{"InvalidOffset", "invalid offset"})
++		}
++	}
++	if int(offset) > len(value) {
++		return nil, gattDBusError(&GATTError{"InvalidOffset", "offset exceeds value"})
++	}
++	return append([]byte{}, value[int(offset):]...), nil
++}
++
++type bluezDescriptor struct{ value []byte }
++
++func (d *bluezDescriptor) ReadValue(options map[string]dbus.Variant) ([]byte, *dbus.Error) {
++	return readGATTValue(d.value, options)
++}
++
++// WatchConnections reports peer removal and returns errors for BlueZ restarts.
++// Cancel ctx and drain the returned channel before Reset.
++func (a *Adapter) WatchConnections(ctx context.Context, callback func(string, bool)) (<-chan error, error) {
++	if a.bus == nil {
++		return nil, errors.New("bluetooth: adapter not enabled")
++	}
++	var bluezOwner string
++	if err := a.bus.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, "org.bluez").Store(&bluezOwner); err != nil {
++		return nil, err
++	}
++	rules := [][]dbus.MatchOption{
++		{dbus.WithMatchSender("org.bluez"), dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, "org.bluez.Device1")},
++		{dbus.WithMatchSender("org.bluez"), dbus.WithMatchInterface("org.freedesktop.DBus.ObjectManager"), dbus.WithMatchMember("InterfacesRemoved")},
++		{dbus.WithMatchSender("org.freedesktop.DBus"), dbus.WithMatchInterface("org.freedesktop.DBus"), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, "org.bluez")},
++	}
++	signals := make(chan *dbus.Signal, 64)
++	a.bus.Signal(signals)
++	for i, rule := range rules {
++		if err := a.bus.AddMatchSignal(rule...); err != nil {
++			for _, prior := range rules[:i] {
++				_ = a.bus.RemoveMatchSignal(prior...)
++			}
++			a.bus.RemoveSignal(signals)
++			return nil, err
++		}
++	}
++	done := make(chan error, 1)
++	go func() {
++		defer close(done)
++		defer a.bus.RemoveSignal(signals)
++		defer func() {
++			for _, rule := range rules {
++				_ = a.bus.RemoveMatchSignal(rule...)
++			}
++		}()
++		prefix := string(a.adapter.Path()) + "/dev_"
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-a.bus.Context().Done():
++				done <- errors.New("bluetooth: system bus disconnected")
++				return
++			case sig, ok := <-signals:
++				if !ok {
++					done <- errors.New("bluetooth: signal stream closed")
++					return
++				}
++				switch sig.Name {
++				case "org.freedesktop.DBus.NameOwnerChanged":
++					if sig.Sender != "org.freedesktop.DBus" || len(sig.Body) != 3 || sig.Body[0] != "org.bluez" {
++						continue
++					}
++					done <- errors.New("bluetooth: BlueZ service restarted")
++					return
++				case "org.freedesktop.DBus.Properties.PropertiesChanged":
++					if sig.Sender != bluezOwner || !strings.HasPrefix(string(sig.Path), prefix) || len(sig.Body) < 2 || sig.Body[0] != "org.bluez.Device1" {
++						continue
++					}
++					props, ok := sig.Body[1].(map[string]dbus.Variant)
++					if !ok {
++						continue
++					}
++					if connected, ok := props["Connected"].Value().(bool); ok {
++						callback(string(sig.Path), connected)
++					}
++				case "org.freedesktop.DBus.ObjectManager.InterfacesRemoved":
++					if sig.Sender != bluezOwner || len(sig.Body) != 2 {
++						continue
++					}
++					path, ok := sig.Body[0].(dbus.ObjectPath)
++					if !ok || !strings.HasPrefix(string(path), prefix) {
++						continue
++					}
++					ifaces, ok := sig.Body[1].([]string)
++					if !ok {
++						continue
++					}
++					for _, iface := range ifaces {
++						if iface == "org.bluez.Device1" {
++							callback(string(path), false)
++							break
++						}
++					}
++				}
++			}
++		}
++	}()
++	return done, nil
++}
++
++// CheckGATTSupport fails before advertising if this controller cannot host GATT.
++func (a *Adapter) CheckGATTSupport() error {
++	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
++	if err := a.bluez.Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objects); err != nil {
++		return err
++	}
++	ifaces := objects[a.adapter.Path()]
++	for _, name := range []string{"org.bluez.GattManager1", "org.bluez.LEAdvertisingManager1"} {
++		if _, ok := ifaces[name]; !ok {
++			return fmt.Errorf("bluetooth: adapter lacks %s", name)
++		}
++	}
++	return nil
++}
++
++// PowerOn enables the controller via BlueZ; it does not invoke shell tools.
++func (a *Adapter) PowerOn() error {
++	return a.adapter.SetProperty("org.bluez.Adapter1.Powered", dbus.MakeVariant(true))
++}
++
++func linuxAdvertisementType(t AdvertisingType) string {
++	if t == AdvertisingTypeInd || t == AdvertisingTypeDirectInd {
++		return "peripheral"
++	}
++	return "broadcast"
++}
+--- a/gatts_request_linux_test.go
++++ b/gatts_request_linux_test.go
+@@ -0,0 +1,95 @@
++//go:build !baremetal
++
++package bluetooth
++
++import (
++	"bytes"
++	"errors"
++	"testing"
++
++	"github.com/godbus/dbus/v5"
++)
++
++func testGATTOptions() map[string]dbus.Variant {
++	return map[string]dbus.Variant{
++		"device": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF")),
++		"offset": dbus.MakeVariant(uint16(3)), "mtu": dbus.MakeVariant(uint16(247)),
++		"link": dbus.MakeVariant("LE"), "prepare-authorize": dbus.MakeVariant(true),
++	}
++}
++
++func TestGoNetProvPeerAndATTOptions(t *testing.T) {
++	options := testGATTOptions()
++	r, err := parseGATTRequest(options)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if r.Device != "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF" || r.Offset != 3 || r.MTU != 247 || !r.PrepareAuthorize {
++		t.Fatalf("request = %+v", r)
++	}
++	for _, key := range []string{"device", "offset", "mtu", "link", "prepare-authorize"} {
++		bad := testGATTOptions()
++		bad[key] = dbus.MakeVariant([]byte{1})
++		if _, err := parseGATTRequest(bad); err == nil {
++			t.Fatalf("accepted wrong type for %s", key)
++		}
++	}
++	delete(options, "device")
++	if _, err := parseGATTRequest(options); err == nil {
++		t.Fatal("accepted anonymous peer")
++	}
++}
++
++func TestGoNetProvCallbacksRequireBlueZSender(t *testing.T) {
++	called := false
++	c := &bluezChar{bluezOwner: ":1.42", readRequest: func(r GATTRequest) ([]byte, error) { called = true; return []byte(r.Device), nil }, writeRequest: func(r GATTRequest, b []byte) error { called = true; return nil }}
++	options := testGATTOptions()
++	if _, err := c.ReadValue(options, ":1.43"); err == nil || err.Name != "org.bluez.Error.NotAuthorized" {
++		t.Fatalf("untrusted read = %v", err)
++	}
++	if err := c.WriteValue([]byte{1}, options, ":1.43"); err == nil || err.Name != "org.bluez.Error.NotAuthorized" {
++		t.Fatalf("untrusted write = %v", err)
++	}
++	if called {
++		t.Fatal("untrusted caller reached application")
++	}
++	if _, err := c.ReadValue(options, ":1.42"); err != nil || !called {
++		t.Fatalf("trusted read = %v", err)
++	}
++}
++
++func TestGoNetProvDescriptorOffsetAndEmptyRead(t *testing.T) {
++	d := &bluezDescriptor{value: []byte("prov-session")}
++	value, err := d.ReadValue(map[string]dbus.Variant{"offset": dbus.MakeVariant(uint16(5))})
++	if err != nil || !bytes.Equal(value, []byte("session")) {
++		t.Fatalf("descriptor = %q,%v", value, err)
++	}
++	value, err = d.ReadValue(map[string]dbus.Variant{"offset": dbus.MakeVariant(uint16(12))})
++	if err != nil || len(value) != 0 {
++		t.Fatalf("descriptor EOF = %q,%v", value, err)
++	}
++	_, err = d.ReadValue(map[string]dbus.Variant{"offset": dbus.MakeVariant(uint16(13))})
++	if err == nil || err.Name != "org.bluez.Error.InvalidOffset" {
++		t.Fatalf("invalid descriptor offset = %v", err)
++	}
++}
++
++func TestGoNetProvErrorMappingDoesNotExposeSecrets(t *testing.T) {
++	err := gattDBusError(errors.New("secret contents"))
++	if err.Name != "org.bluez.Error.Failed" || err.Body[0] != "GATT operation failed" {
++		t.Fatalf("error = %v", err)
++	}
++	err = gattDBusError(&GATTError{Name: "InvalidValueLength", Message: "too long"})
++	if err.Name != "org.bluez.Error.InvalidValueLength" {
++		t.Fatal(err)
++	}
++}
++
++func TestGoNetProvConnectableAdvertisingType(t *testing.T) {
++	if linuxAdvertisementType(AdvertisingTypeInd) != "peripheral" {
++		t.Fatal("connectable advertisement marked broadcast")
++	}
++	if linuxAdvertisementType(AdvertisingTypeNonConnInd) != "broadcast" {
++		t.Fatal("nonconnectable advertisement marked peripheral")
++	}
++}
+--- a/gatts_dbus_integration_linux_test.go
++++ b/gatts_dbus_integration_linux_test.go
+@@ -0,0 +1,197 @@
++//go:build !baremetal
++
++package bluetooth
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"os/exec"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/godbus/dbus/v5"
++	"github.com/godbus/dbus/v5/prop"
++)
++
++// The test starts an isolated session bus and a fake BlueZ service, never the
++// system bus, kernel HCI, or real Bluetooth hardware. dbus-daemon is test-only.
++func TestGoNetProvDBusRegistrationAndPeerCallbacks(t *testing.T) {
++	exe, err := exec.LookPath("dbus-daemon")
++	if err != nil {
++		t.Skip("dbus-daemon not installed")
++	}
++	cmd := exec.Command(exe, "--session", "--nofork", "--print-address=1")
++	stdout, err := cmd.StdoutPipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := cmd.Start(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
++	address, err := bufio.NewReader(stdout).ReadString('\n')
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", strings.TrimSpace(address))
++	bus, err := dbus.Connect(strings.TrimSpace(address))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = bus.Close() })
++	if _, err := bus.RequestName("org.bluez", dbus.NameFlagDoNotQueue); err != nil {
++		t.Fatal(err)
++	}
++	fake := &fakeGoNetProvBlueZ{bus: bus}
++	for _, iface := range []string{"org.bluez.GattManager1", "org.bluez.LEAdvertisingManager1"} {
++		if err := bus.Export(fake, "/org/bluez/hci0", iface); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if _, err := prop.Export(bus, "/org/bluez/hci0", map[string]map[string]*prop.Prop{"org.bluez.Adapter1": {
++		"Address": {Value: "AA:BB:CC:DD:EE:00"}, "Powered": {Value: true, Writable: true},
++		"Alias": {Value: "test", Writable: true}, "Discoverable": {Value: false, Writable: true},
++	}}); err != nil {
++		t.Fatal(err)
++	}
++	if err := bus.Export(fake, "/", "org.freedesktop.DBus.ObjectManager"); err != nil {
++		t.Fatal(err)
++	}
++	a := NewAdapter("hci0")
++	if err := a.Enable(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = a.Reset() })
++	a.SetConnectionStateHandler(nil)
++	if err := a.CheckGATTSupport(); err != nil {
++		t.Fatal(err)
++	}
++	handle := &Characteristic{}
++	handle.SetRequestHandlers(func(r GATTRequest) ([]byte, error) { return []byte(r.Device), nil }, func(r GATTRequest, value []byte) error {
++		if r.Device != "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01" || string(value) != "request" {
++			return fmt.Errorf("wrong peer or value")
++		}
++		return nil
++	})
++	service := &Service{UUID: New16BitUUID(0x1234), Characteristics: []CharacteristicConfig{{Handle: handle, UUID: New16BitUUID(0x5678), Flags: CharacteristicReadPermission | CharacteristicWritePermission, Descriptors: []DescriptorConfig{{UUID: New16BitUUID(0x2901), Value: []byte("prov-session")}}}}}
++	if err := a.AddService(service); err != nil {
++		t.Fatal(err)
++	}
++	fake.mu.Lock()
++	owner, objects := fake.owner, fake.objects
++	fake.mu.Unlock()
++	var charPath, descPath dbus.ObjectPath
++	for path, ifaces := range objects {
++		if props, ok := ifaces["org.bluez.GattCharacteristic1"]; ok {
++			charPath = path
++			if _, exists := props["Value"]; exists {
++				t.Fatal("dynamic response exposed through shared Value")
++			}
++		}
++		if props, ok := ifaces["org.bluez.GattDescriptor1"]; ok {
++			descPath = path
++			if props["UUID"].Value().(string) != New16BitUUID(0x2901).String() {
++				t.Fatal("wrong descriptor UUID")
++			}
++		}
++	}
++	if charPath == "" || descPath == "" {
++		t.Fatalf("missing characteristic/descriptor: %v", objects)
++	}
++	var desc []byte
++	if err := bus.Object(owner, descPath).Call("org.bluez.GattDescriptor1.ReadValue", 0, map[string]dbus.Variant{}).Store(&desc); err != nil || string(desc) != "prov-session" {
++		t.Fatalf("descriptor read = %q,%v", desc, err)
++	}
++	options := map[string]dbus.Variant{"device": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01")), "mtu": dbus.MakeVariant(uint16(247))}
++	char := bus.Object(owner, charPath)
++	if err := char.Call("org.bluez.GattCharacteristic1.WriteValue", 0, []byte("request"), options).Err; err != nil {
++		t.Fatal(err)
++	}
++	var read []byte
++	if err := char.Call("org.bluez.GattCharacteristic1.ReadValue", 0, options).Store(&read); err != nil || string(read) != "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01" {
++		t.Fatalf("read = %q,%v", read, err)
++	}
++	// A second local D-Bus process cannot spoof the device option.
++	untrusted, err := dbus.Connect(strings.TrimSpace(address))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer untrusted.Close()
++	if err := untrusted.Object(owner, charPath).Call("org.bluez.GattCharacteristic1.ReadValue", 0, options).Err; err == nil {
++		t.Fatal("untrusted bus client read response")
++	}
++	adv := a.DefaultAdvertisement()
++	if err := adv.Configure(AdvertisementOptions{LocalName: "GoNetProv", AdvertisementType: AdvertisingTypeInd}); err != nil {
++		t.Fatal(err)
++	}
++	if err := adv.Start(); err != nil {
++		t.Fatal(err)
++	}
++	if err := adv.Stop(); err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	disconnected := make(chan string, 1)
++	done, err := a.WatchConnections(ctx, func(path string, connected bool) {
++		if !connected {
++			disconnected <- path
++		}
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	device := dbus.ObjectPath("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01")
++	if err := bus.Emit(device, "org.freedesktop.DBus.Properties.PropertiesChanged", "org.bluez.Device1", map[string]dbus.Variant{"Connected": dbus.MakeVariant(false)}, []string{}); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case got := <-disconnected:
++		if got != string(device) {
++			t.Fatal(got)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("disconnect signal not received")
++	}
++	cancel()
++	<-done
++	if err := a.RemoveService(service); err != nil {
++		t.Fatal(err)
++	}
++}
++
++type fakeGoNetProvBlueZ struct {
++	bus     *dbus.Conn
++	mu      sync.Mutex
++	owner   string
++	objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
++}
++
++func (f *fakeGoNetProvBlueZ) GetManagedObjects() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, *dbus.Error) {
++	return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{"/org/bluez/hci0": {"org.bluez.GattManager1": {}, "org.bluez.LEAdvertisingManager1": {}}}, nil
++}
++func (f *fakeGoNetProvBlueZ) RegisterApplication(path dbus.ObjectPath, _ map[string]dbus.Variant, sender dbus.Sender) *dbus.Error {
++	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
++	if err := f.bus.Object(string(sender), path).Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objects); err != nil {
++		return dbus.MakeFailedError(err)
++	}
++	f.mu.Lock()
++	f.owner, f.objects = string(sender), objects
++	f.mu.Unlock()
++	return nil
++}
++func (*fakeGoNetProvBlueZ) UnregisterApplication(dbus.ObjectPath) *dbus.Error { return nil }
++func (f *fakeGoNetProvBlueZ) RegisterAdvertisement(path dbus.ObjectPath, _ map[string]dbus.Variant, sender dbus.Sender) *dbus.Error {
++	var properties map[string]dbus.Variant
++	if err := f.bus.Object(string(sender), path).Call("org.freedesktop.DBus.Properties.GetAll", 0, "org.bluez.LEAdvertisement1").Store(&properties); err != nil {
++		return dbus.MakeFailedError(err)
++	}
++	if properties["Type"].Value() != "peripheral" {
++		return dbus.NewError("org.bluez.Error.Failed", []any{"not connectable"})
++	}
++	return nil
++}
++func (*fakeGoNetProvBlueZ) UnregisterAdvertisement(dbus.ObjectPath) *dbus.Error { return nil }

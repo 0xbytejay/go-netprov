@@ -1,0 +1,65 @@
+[
+  {
+    "file": "protocol/proto/constants.proto",
+    "repository": "https://github.com/espressif/esp-idf",
+    "commit": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "upstream_path": "components/protocomm/proto/constants.proto",
+    "sha256": "9c1c699da3c2a7700f32d14c323e2bb8af4db3ba2c85f61b9c229d1f0f5d41d8"
+  },
+  {
+    "file": "protocol/proto/sec0.proto",
+    "repository": "https://github.com/espressif/esp-idf",
+    "commit": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "upstream_path": "components/protocomm/proto/sec0.proto",
+    "sha256": "6f26c737f82b472fd078bd8f2ab4af8af7de4640fa31af7b080c02123f1df48f"
+  },
+  {
+    "file": "protocol/proto/sec1.proto",
+    "repository": "https://github.com/espressif/esp-idf",
+    "commit": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "upstream_path": "components/protocomm/proto/sec1.proto",
+    "sha256": "a36bfcfe67d2c9c60d94673d02d6de2f28470445768d6a2c42a70fdd17f2c280"
+  },
+  {
+    "file": "protocol/proto/sec2.proto",
+    "repository": "https://github.com/espressif/esp-idf",
+    "commit": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "upstream_path": "components/protocomm/proto/sec2.proto",
+    "sha256": "47499cdff3cdcc282a5857e35f19250f3f6cce07e042bc57d46c41fc2c410975"
+  },
+  {
+    "file": "protocol/proto/session.proto",
+    "repository": "https://github.com/espressif/esp-idf",
+    "commit": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "upstream_path": "components/protocomm/proto/session.proto",
+    "sha256": "4388992ab23cb527c0d53a0feac64c7bf3f92d99e3127f73d1ca821a2e181533"
+  },
+  {
+    "file": "protocol/proto/network_config.proto",
+    "repository": "https://github.com/espressif/idf-extra-components",
+    "commit": "5f80cb4a4cc94d78ac3727584f9a99ebfb96a01f",
+    "upstream_path": "network_provisioning/proto/network_config.proto",
+    "sha256": "596fc1262cfdacfdf357de0296e8767610a656cce66e1d6dd15b9fd6353e6423"
+  },
+  {
+    "file": "protocol/proto/network_constants.proto",
+    "repository": "https://github.com/espressif/idf-extra-components",
+    "commit": "5f80cb4a4cc94d78ac3727584f9a99ebfb96a01f",
+    "upstream_path": "network_provisioning/proto/network_constants.proto",
+    "sha256": "81074d397e7cee53b0efd9da4158e7a33a04d221bb1427bf7c67cf5651867a95"
+  },
+  {
+    "file": "protocol/proto/network_scan.proto",
+    "repository": "https://github.com/espressif/idf-extra-components",
+    "commit": "5f80cb4a4cc94d78ac3727584f9a99ebfb96a01f",
+    "upstream_path": "network_provisioning/proto/network_scan.proto",
+    "sha256": "2c756397e596298eef262bf004a37961b152f96a54b33bcc9275fc0700aaf1cc"
+  },
+  {
+    "file": "protocol/proto/network_ctrl.proto",
+    "repository": "https://github.com/espressif/idf-extra-components",
+    "commit": "5f80cb4a4cc94d78ac3727584f9a99ebfb96a01f",
+    "upstream_path": "network_provisioning/proto/network_ctrl.proto",
+    "sha256": "01d3812b0a291c540a4a9152be945ac0564a337409e3cba69749398332547e91"
+  }
+]
